@@ -2,6 +2,7 @@ import {
 	DEFAULT_INIT_TOML_PATH,
 	readConfiguredMemorySettings,
 } from "./memory-settings.ts";
+import { parseModelSpec } from "./model-spec.ts";
 
 export interface AutoMemoryModelLike {
 	provider: string;
@@ -49,8 +50,8 @@ function normalizeConfiguredModel(
 		return { kind: "auto", requestedModel: "auto" };
 	}
 
-	const parts = trimmed.split("/");
-	if (parts.length < 2 || !parts[0] || !parts.slice(1).every((p) => p)) {
+	const parsed = parseModelSpec(trimmed);
+	if (!parsed) {
 		return {
 			kind: "invalid",
 			requestedModel: trimmed,
@@ -61,8 +62,8 @@ function normalizeConfiguredModel(
 	return {
 		kind: "configured",
 		requestedModel: trimmed,
-		provider: parts[0],
-		id: parts.slice(1).join("/"),
+		provider: parsed.provider,
+		id: parsed.id,
 	};
 }
 
