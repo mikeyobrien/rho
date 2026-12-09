@@ -52,7 +52,6 @@ import {
 	readBrain,
 } from "../lib/brain-store.ts";
 import { handleBrainAction } from "../lib/brain-tool.ts";
-import { isTransient } from "../lib/transient-blocklist.js";
 import { withFileLock } from "../lib/file-lock.ts";
 import {
 	type LeaseHandle,
@@ -72,6 +71,7 @@ import {
 	extractTitle,
 	extractWikilinks,
 	parseFrontmatter,
+	parseModelSpec,
 } from "../lib/mod.ts";
 import type {
 	LearningEntry,
@@ -79,6 +79,7 @@ import type {
 	PreferenceEntry,
 	VaultSearchParams,
 } from "../lib/mod.ts";
+import { isTransient } from "../lib/transient-blocklist.js";
 import {
 	handleBootstrapSlash,
 	runBootstrapCliFromExtension,
@@ -286,7 +287,10 @@ const MIN_CONTAINMENT_LENGTH = 30;
 
 /** Check if one normalized text is contained in another (with minimum length guard). */
 function containsNormalized(existingNorm: string, newNorm: string): boolean {
-	if (existingNorm.length < MIN_CONTAINMENT_LENGTH || newNorm.length < MIN_CONTAINMENT_LENGTH) {
+	if (
+		existingNorm.length < MIN_CONTAINMENT_LENGTH ||
+		newNorm.length < MIN_CONTAINMENT_LENGTH
+	) {
 		return false;
 	}
 	return existingNorm.includes(newNorm) || newNorm.includes(existingNorm);
@@ -297,11 +301,15 @@ function isSemanticDuplicate(
 	allEntries: BrainEntry[],
 	candidate: BrainEntry,
 ): boolean {
-	const candidateNorm = normalizeNumbers(normalizeMemoryText(candidate.text || "")).toLowerCase();
+	const candidateNorm = normalizeNumbers(
+		normalizeMemoryText(candidate.text || ""),
+	).toLowerCase();
 
 	for (const e of allEntries) {
 		if (e.type === "tombstone") continue;
-		const existingNorm = normalizeNumbers(normalizeMemoryText(e.text || "")).toLowerCase();
+		const existingNorm = normalizeNumbers(
+			normalizeMemoryText(e.text || ""),
+		).toLowerCase();
 
 		// Same-type exact match (existing behavior, preserved)
 		if (candidate.type === e.type && candidateNorm === existingNorm) {
@@ -427,7 +435,12 @@ type AutoMemoryResponse = {
 	preferences?: Array<{ text?: string; category?: string }>;
 };
 
-type AutoMemorySkipReason = "empty" | "duplicate" | "too_long" | "item_limit" | "transient";
+type AutoMemorySkipReason =
+	| "empty"
+	| "duplicate"
+	| "too_long"
+	| "item_limit"
+	| "transient";
 
 type AutoMemoryDecision = {
 	kind: "learning" | "preference";
@@ -2898,15 +2911,15 @@ export default function (pi: ExtensionAPI) {
 		ctx: ExtensionContext,
 	): Promise<ResolvedModel | null> => {
 		if (hbState.heartbeatModel) {
-			const parts = hbState.heartbeatModel.split("/");
-			if (parts.length === 2) {
-				const model = ctx.modelRegistry.find(parts[0], parts[1]);
+			const spec = parseModelSpec(hbState.heartbeatModel);
+			if (spec) {
+				const model = ctx.modelRegistry.find(spec.provider, spec.id);
 				if (model) {
 					const apiKey = await ctx.modelRegistry.getApiKey(model);
 					if (apiKey) {
 						return {
-							provider: parts[0],
-							model: parts[1],
+							provider: spec.provider,
+							model: spec.id,
 							cost: model.cost.output,
 							resolvedAt: Date.now(),
 						};
@@ -2950,13 +2963,13 @@ export default function (pi: ExtensionAPI) {
 	const buildModelFlags = async (ctx: ExtensionContext): Promise<string> => {
 		// 1. Pinned model (explicit user override via rho_control model)
 		if (hbState.heartbeatModel) {
-			const parts = hbState.heartbeatModel.split("/");
-			if (parts.length === 2) {
-				const model = ctx.modelRegistry.find(parts[0], parts[1]);
+			const spec = parseModelSpec(hbState.heartbeatModel);
+			if (spec) {
+				const model = ctx.modelRegistry.find(spec.provider, spec.id);
 				if (model) {
 					const apiKey = await ctx.modelRegistry.getApiKey(model);
 					if (apiKey)
-						return `--provider ${shellEscape(parts[0])} --model ${shellEscape(parts[1])} --thinking off`;
+						return `--provider ${shellEscape(spec.provider)} --model ${shellEscape(spec.id)} --thinking off`;
 				}
 			}
 		}
@@ -3996,9 +4009,9 @@ Instructions:
 						if (hbState.heartbeatModel) {
 							hbModelSource = "pinned";
 							hbModelText = `${hbState.heartbeatModel} (pinned)`;
-							const parts = hbState.heartbeatModel.split("/");
-							if (parts.length === 2) {
-								const m = ctx.modelRegistry.find(parts[0], parts[1]);
+							const spec = parseModelSpec(hbState.heartbeatModel);
+							if (spec) {
+								const m = ctx.modelRegistry.find(spec.provider, spec.id);
 								if (m) hbModelCost = m.cost.output;
 							}
 						} else {
@@ -4097,8 +4110,8 @@ Instructions:
 								} as RhoDetails,
 							};
 						}
-						const parts = modelArg.split("/");
-						if (parts.length !== 2) {
+						const spec = parseModelSpec(modelArg);
+						if (!spec) {
 							return {
 								content: [
 									{
@@ -4109,7 +4122,7 @@ Instructions:
 								details: { action: "model" } as RhoDetails,
 							};
 						}
-						const model = ctx.modelRegistry.find(parts[0], parts[1]);
+						const model = ctx.modelRegistry.find(spec.provider, spec.id);
 						if (!model) {
 							return {
 								content: [
@@ -4802,15 +4815,15 @@ Instructions:
 							);
 							return;
 						}
-						const parts = arg.split("/");
-						if (parts.length !== 2) {
+						const spec = parseModelSpec(arg);
+						if (!spec) {
 							ctx.ui.notify(
 								"Usage: /rho model auto  OR  /rho model provider/model-id",
 								"error",
 							);
 							return;
 						}
-						const model = ctx.modelRegistry.find(parts[0], parts[1]);
+						const model = ctx.modelRegistry.find(spec.provider, spec.id);
 						if (!model) {
 							ctx.ui.notify(`Model '${arg}' not found`, "error");
 							return;
