@@ -52,7 +52,6 @@ import {
 	readBrain,
 } from "../lib/brain-store.ts";
 import { handleBrainAction } from "../lib/brain-tool.ts";
-import { isTransient } from "../lib/transient-blocklist.js";
 import { withFileLock } from "../lib/file-lock.ts";
 import {
 	type LeaseHandle,
@@ -79,6 +78,7 @@ import type {
 	PreferenceEntry,
 	VaultSearchParams,
 } from "../lib/mod.ts";
+import { isTransient } from "../lib/transient-blocklist.ts";
 import {
 	handleBootstrapSlash,
 	runBootstrapCliFromExtension,
@@ -286,7 +286,10 @@ const MIN_CONTAINMENT_LENGTH = 30;
 
 /** Check if one normalized text is contained in another (with minimum length guard). */
 function containsNormalized(existingNorm: string, newNorm: string): boolean {
-	if (existingNorm.length < MIN_CONTAINMENT_LENGTH || newNorm.length < MIN_CONTAINMENT_LENGTH) {
+	if (
+		existingNorm.length < MIN_CONTAINMENT_LENGTH ||
+		newNorm.length < MIN_CONTAINMENT_LENGTH
+	) {
 		return false;
 	}
 	return existingNorm.includes(newNorm) || newNorm.includes(existingNorm);
@@ -297,11 +300,15 @@ function isSemanticDuplicate(
 	allEntries: BrainEntry[],
 	candidate: BrainEntry,
 ): boolean {
-	const candidateNorm = normalizeNumbers(normalizeMemoryText(candidate.text || "")).toLowerCase();
+	const candidateNorm = normalizeNumbers(
+		normalizeMemoryText(candidate.text || ""),
+	).toLowerCase();
 
 	for (const e of allEntries) {
 		if (e.type === "tombstone") continue;
-		const existingNorm = normalizeNumbers(normalizeMemoryText(e.text || "")).toLowerCase();
+		const existingNorm = normalizeNumbers(
+			normalizeMemoryText(e.text || ""),
+		).toLowerCase();
 
 		// Same-type exact match (existing behavior, preserved)
 		if (candidate.type === e.type && candidateNorm === existingNorm) {
@@ -427,7 +434,12 @@ type AutoMemoryResponse = {
 	preferences?: Array<{ text?: string; category?: string }>;
 };
 
-type AutoMemorySkipReason = "empty" | "duplicate" | "too_long" | "item_limit" | "transient";
+type AutoMemorySkipReason =
+	| "empty"
+	| "duplicate"
+	| "too_long"
+	| "item_limit"
+	| "transient";
 
 type AutoMemoryDecision = {
 	kind: "learning" | "preference";
