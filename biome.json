@@ -1,0 +1,23 @@
+{
+	"$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
+	"files": {
+		"ignore": ["node_modules/**", "mobile/**", ".worktrees/**"]
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"recommended": true,
+			"correctness": {
+				"noUndeclaredVariables": "error"
+			}
+		}
+	},
+	"overrides": [
+		{
+			"include": ["web/public/**/*.js", "extensions/review/web/**/*.js"],
+			"javascript": {
+				"globals": ["Alpine", "hljs", "marked", "PullToRefresh"]
+			}
+		}
+	]
+}
