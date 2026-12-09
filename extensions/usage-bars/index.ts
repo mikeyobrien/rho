@@ -11,6 +11,7 @@
  */
 
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { type CtxIntervalHandle, startCtxInterval } from "../lib/ctx-timer.ts";
 import {
 	type PiAuthData,
 	fetchCodexUsageSummary,
@@ -148,7 +149,7 @@ export default function (pi: ExtensionAPI) {
 		lastPoll: 0,
 		activeProvider: null,
 	};
-	let pollTimer: ReturnType<typeof setInterval> | null = null;
+	let pollTimer: CtxIntervalHandle | null = null;
 	let ctx: {
 		model?: unknown;
 		ui?: {
@@ -158,24 +159,16 @@ export default function (pi: ExtensionAPI) {
 	} | null = null;
 
 	async function poll() {
-		try {
-			const auth = readAuth();
-			if (!auth) return;
-			const active = state.activeProvider;
-			if (active === "codex" && auth["openai-codex"]?.access) {
-				state.codex = await fetchCodexUsage(auth["openai-codex"].access);
-			} else if (active === "claude" && auth.anthropic?.access) {
-				state.claude = await fetchClaudeUsage(auth.anthropic.access);
-			}
-			state.lastPoll = Date.now();
-			updateStatus();
-		} catch {
-			// ctx became stale (e.g., session reload/crash) – stop polling
-			if (pollTimer) {
-				clearInterval(pollTimer);
-				pollTimer = null;
-			}
+		const auth = readAuth();
+		if (!auth) return;
+		const active = state.activeProvider;
+		if (active === "codex" && auth["openai-codex"]?.access) {
+			state.codex = await fetchCodexUsage(auth["openai-codex"].access);
+		} else if (active === "claude" && auth.anthropic?.access) {
+			state.claude = await fetchClaudeUsage(auth.anthropic.access);
 		}
+		state.lastPoll = Date.now();
+		updateStatus();
 	}
 
 	function formatBar(pct: number): string {
@@ -231,16 +224,22 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, _ctx) => {
 		ctx = _ctx;
 		updateProviderFrom(_ctx.model);
-		await poll();
-		if (pollTimer) clearInterval(pollTimer);
-		pollTimer = setInterval(() => poll(), POLL_INTERVAL_MS);
+		try {
+			await poll();
+		} catch {
+			return;
+		}
+		pollTimer?.stop();
+		pollTimer = startCtxInterval(() => poll(), POLL_INTERVAL_MS, {
+			onStop: () => {
+				pollTimer = null;
+			},
+		});
 	});
 
 	pi.on("session_shutdown", async () => {
-		if (pollTimer) {
-			clearInterval(pollTimer);
-			pollTimer = null;
-		}
+		pollTimer?.stop();
+		pollTimer = null;
 	});
 
 	pi.on("turn_start", async (_event, _ctx) => {
