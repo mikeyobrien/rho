@@ -45,10 +45,13 @@ type FakeModel = AutoMemoryModelLike & {
 };
 
 class FakeRegistry implements AutoMemoryModelRegistryLike<FakeModel> {
-	constructor(
-		private readonly models: FakeModel[],
-		private readonly keyed: Set<string>,
-	) {}
+	private readonly models: FakeModel[];
+	private readonly keyed: Set<string>;
+
+	constructor(models: FakeModel[], keyed: Set<string>) {
+		this.models = models;
+		this.keyed = keyed;
+	}
 
 	find(provider: string, id: string): FakeModel | undefined {
 		return this.models.find(
