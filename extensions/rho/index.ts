@@ -52,7 +52,6 @@ import {
 	readBrain,
 } from "../lib/brain-store.ts";
 import { handleBrainAction } from "../lib/brain-tool.ts";
-import { isTransient } from "../lib/transient-blocklist.js";
 import { withFileLock } from "../lib/file-lock.ts";
 import {
 	type LeaseHandle,
@@ -68,10 +67,12 @@ import {
 	setInitAutoMemoryEnabled,
 } from "../lib/memory-settings.ts";
 import {
+	type CtxIntervalHandle,
 	VaultSearch,
 	extractTitle,
 	extractWikilinks,
 	parseFrontmatter,
+	startCtxInterval,
 } from "../lib/mod.ts";
 import type {
 	LearningEntry,
@@ -79,6 +80,7 @@ import type {
 	PreferenceEntry,
 	VaultSearchParams,
 } from "../lib/mod.ts";
+import { isTransient } from "../lib/transient-blocklist.js";
 import {
 	handleBootstrapSlash,
 	runBootstrapCliFromExtension,
@@ -286,7 +288,10 @@ const MIN_CONTAINMENT_LENGTH = 30;
 
 /** Check if one normalized text is contained in another (with minimum length guard). */
 function containsNormalized(existingNorm: string, newNorm: string): boolean {
-	if (existingNorm.length < MIN_CONTAINMENT_LENGTH || newNorm.length < MIN_CONTAINMENT_LENGTH) {
+	if (
+		existingNorm.length < MIN_CONTAINMENT_LENGTH ||
+		newNorm.length < MIN_CONTAINMENT_LENGTH
+	) {
 		return false;
 	}
 	return existingNorm.includes(newNorm) || newNorm.includes(existingNorm);
@@ -297,11 +302,15 @@ function isSemanticDuplicate(
 	allEntries: BrainEntry[],
 	candidate: BrainEntry,
 ): boolean {
-	const candidateNorm = normalizeNumbers(normalizeMemoryText(candidate.text || "")).toLowerCase();
+	const candidateNorm = normalizeNumbers(
+		normalizeMemoryText(candidate.text || ""),
+	).toLowerCase();
 
 	for (const e of allEntries) {
 		if (e.type === "tombstone") continue;
-		const existingNorm = normalizeNumbers(normalizeMemoryText(e.text || "")).toLowerCase();
+		const existingNorm = normalizeNumbers(
+			normalizeMemoryText(e.text || ""),
+		).toLowerCase();
 
 		// Same-type exact match (existing behavior, preserved)
 		if (candidate.type === e.type && candidateNorm === existingNorm) {
@@ -427,7 +436,12 @@ type AutoMemoryResponse = {
 	preferences?: Array<{ text?: string; category?: string }>;
 };
 
-type AutoMemorySkipReason = "empty" | "duplicate" | "too_long" | "item_limit" | "transient";
+type AutoMemorySkipReason =
+	| "empty"
+	| "duplicate"
+	| "too_long"
+	| "item_limit"
+	| "transient";
 
 type AutoMemoryDecision = {
 	kind: "learning" | "preference";
@@ -2305,7 +2319,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	let hbTimer: NodeJS.Timeout | null = null;
-	let hbStatusTimer: NodeJS.Timeout | null = null;
+	let hbStatusTimer: CtxIntervalHandle | null = null;
 	let hbCachedModel: ResolvedModel | null = null;
 
 	// Heartbeat leadership: only the first live PID schedules the heartbeat.
@@ -2313,7 +2327,7 @@ export default function (pi: ExtensionAPI) {
 	const hbLockNonce = nanoid(8);
 	let hbLease: LeaseHandle | null = null;
 	let hbLockOwnerPid: number | null = null;
-	let hbLeadershipTimer: NodeJS.Timeout | null = null;
+	let hbLeadershipTimer: CtxIntervalHandle | null = null;
 	let hbLeadershipCtx: ExtensionContext | null = null;
 	let hbTriggerSeenMtimeMs = 0;
 	let hbSettingsTriggerSeenMtimeMs = 0;
@@ -2629,76 +2643,76 @@ export default function (pi: ExtensionAPI) {
 			hbLastSettingsFingerprint = null;
 		}
 
-		hbLeadershipTimer = setInterval(() => {
-			const liveCtx = hbLeadershipCtx;
-			if (!liveCtx || !liveCtx.hasUI) return;
-			const now = Date.now();
+		hbLeadershipTimer = startCtxInterval(
+			() => {
+				const liveCtx = hbLeadershipCtx;
+				if (!liveCtx || !liveCtx.hasUI) return;
+				const now = Date.now();
 
-			if (hbIsLeader) {
-				const stillLeader = hbLease ? hbLease.refresh(now) : false;
-				if (!stillLeader) {
-					hbIsLeader = false;
-					hbLease?.release();
-					hbLease = null;
-					hbLockOwnerPid = readHeartbeatLock()?.pid ?? null;
-					stopHeartbeatTimers();
-					updateStatusLine(liveCtx);
+				if (hbIsLeader) {
+					const stillLeader = hbLease ? hbLease.refresh(now) : false;
+					if (!stillLeader) {
+						hbIsLeader = false;
+						hbLease?.release();
+						hbLease = null;
+						hbLockOwnerPid = readHeartbeatLock()?.pid ?? null;
+						stopHeartbeatTimers();
+						updateStatusLine(liveCtx);
+						return;
+					}
+
+					const before =
+						hbLastSettingsFingerprint ?? heartbeatSettingsFingerprint();
+					const st = consumeHeartbeatSettingsReload(
+						hbSettingsTriggerSeenMtimeMs,
+					);
+					hbSettingsTriggerSeenMtimeMs = st.nextSeen;
+					try {
+						loadHbSettings();
+					} catch {
+						/* ignore */
+					}
+					const after = heartbeatSettingsFingerprint();
+					hbLastSettingsFingerprint = after;
+					if (
+						before !== after ||
+						(!hbTimer && hbState.enabled && hbState.intervalMs > 0)
+					) {
+						scheduleNext(liveCtx);
+					}
+
+					const trig = consumeHeartbeatTrigger(hbTriggerSeenMtimeMs);
+					hbTriggerSeenMtimeMs = trig.nextSeen;
+					if (trig.triggered) triggerCheck(liveCtx, { force: true });
 					return;
 				}
 
-				// Pull settings changes written by other processes.
-				const before =
-					hbLastSettingsFingerprint ?? heartbeatSettingsFingerprint();
-				// Fast-path: if someone touched settings trigger, reload immediately.
-				const st = consumeHeartbeatSettingsReload(hbSettingsTriggerSeenMtimeMs);
-				hbSettingsTriggerSeenMtimeMs = st.nextSeen;
-				if (st.triggered) {
-					try {
-						loadHbSettings();
-					} catch {
-						/* ignore */
-					}
-				} else {
-					try {
-						loadHbSettings();
-					} catch {
-						/* ignore */
+				const meta = readLeaseMeta(HEARTBEAT_LOCK_PATH);
+				hbLockOwnerPid = meta.payload?.pid ?? null;
+				if (!meta.payload || isLeaseStale(meta, HEARTBEAT_LOCK_STALE_MS, now)) {
+					const res = tryAcquireHeartbeatLease(hbLockNonce, now);
+					hbLockOwnerPid = res.ownerPid;
+					if (res.ok) {
+						hbIsLeader = true;
+						hbLease = res.lease;
+						hbLastSettingsFingerprint = null;
+						loadHbState();
+						loadHbSettings({ createIfMissing: true });
+						scheduleNext(liveCtx);
 					}
 				}
-				const after = heartbeatSettingsFingerprint();
-				hbLastSettingsFingerprint = after;
-				if (
-					before !== after ||
-					(!hbTimer && hbState.enabled && hbState.intervalMs > 0)
-				) {
-					scheduleNext(liveCtx);
-				}
-
-				// Cross-process trigger requests.
-				const trig = consumeHeartbeatTrigger(hbTriggerSeenMtimeMs);
-				hbTriggerSeenMtimeMs = trig.nextSeen;
-				if (trig.triggered) triggerCheck(liveCtx, { force: true });
-				return;
-			}
-
-			// Follower: opportunistically take leadership if lock is missing/stale.
-			const meta = readLeaseMeta(HEARTBEAT_LOCK_PATH);
-			hbLockOwnerPid = meta.payload?.pid ?? null;
-			if (!meta.payload || isLeaseStale(meta, HEARTBEAT_LOCK_STALE_MS, now)) {
-				const res = tryAcquireHeartbeatLease(hbLockNonce, now);
-				hbLockOwnerPid = res.ownerPid;
-				if (res.ok) {
-					hbIsLeader = true;
-					hbLease = res.lease;
-					hbLastSettingsFingerprint = null;
-					// Schedule immediately on takeover.
-					loadHbState();
-					// Ensure settings file exists; then apply it.
-					loadHbSettings({ createIfMissing: true });
-					scheduleNext(liveCtx);
-				}
-			}
-		}, HEARTBEAT_LOCK_REFRESH_MS);
+			},
+			HEARTBEAT_LOCK_REFRESH_MS,
+			{
+				onStop: () => {
+					hbLeadershipTimer = null;
+					hbIsLeader = false;
+					hbLeadershipCtx = null;
+					hbLease?.release();
+					hbLease = null;
+				},
+			},
+		);
 	};
 
 	const updateStatusLine = (ctx: ExtensionContext) => {
@@ -2726,10 +2740,15 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const startStatusUpdates = (ctx: ExtensionContext) => {
-		if (hbStatusTimer) clearInterval(hbStatusTimer);
+		hbStatusTimer?.stop();
+		hbStatusTimer = null;
 		if (!IS_SUBAGENT && ctx.hasUI) {
 			updateStatusLine(ctx);
-			hbStatusTimer = setInterval(() => updateStatusLine(ctx), 60000);
+			hbStatusTimer = startCtxInterval(() => updateStatusLine(ctx), 60000, {
+				onStop: () => {
+					hbStatusTimer = null;
+				},
+			});
 		}
 	};
 
@@ -3364,14 +3383,10 @@ Instructions:
 				clearTimeout(hbTimer);
 				hbTimer = null;
 			}
-			if (hbStatusTimer) {
-				clearInterval(hbStatusTimer);
-				hbStatusTimer = null;
-			}
-			if (hbLeadershipTimer) {
-				clearInterval(hbLeadershipTimer);
-				hbLeadershipTimer = null;
-			}
+			hbStatusTimer?.stop();
+			hbStatusTimer = null;
+			hbLeadershipTimer?.stop();
+			hbLeadershipTimer = null;
 			hbIsLeader = false;
 			hbLeadershipCtx = null;
 			hbLease?.release();
