@@ -53,7 +53,7 @@ Set an ElevenLabs API key for voice features:
 export ELEVENLABS_API_KEY="<your-elevenlabs-key>"
 ```
 
-Optional TTS voice override (default is ElevenLabs voice `EXAVITQu4vr4xnSDxMaL`):
+Optional TTS voice override (default is ElevenLabs voice `OZ0L6eISlOejga3XjDFt`):
 
 ```bash
 export ELEVENLABS_TTS_VOICE_ID="<voice-id>"
