@@ -158,7 +158,7 @@ function prefixPrompt(item: PendingInboundItem, promptText: string): string {
   return formatMessagePrefix(item) + promptText;
 }
 
-const DEFAULT_ELEVENLABS_TTS_VOICE_ID = "EXAVITQu4vr4xnSDxMaL";
+const DEFAULT_ELEVENLABS_TTS_VOICE_ID = "OZ0L6eISlOejga3XjDFt";
 const DEFAULT_ELEVENLABS_TTS_MODEL_ID = "eleven_multilingual_v2";
 
 const waitMs = async (ms: number) => {
